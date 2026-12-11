@@ -8,6 +8,9 @@
 
 # 🌞 Adaptive Lighting
 
+> Fork of [basnijholt/adaptive-lighting](https://github.com/basnijholt/adaptive-lighting). On top of 1.35.1 it carries:
+> - a `lux` brightness mode that follows an outdoor illuminance sensor instead of the sun ([upstream pull request 1413](https://github.com/basnijholt/adaptive-lighting/pull/1413))
+
 <img src="https://raw.githubusercontent.com/home-assistant/brands/master/custom_integrations/adaptive_lighting/icon@2x.png" alt="Adaptive Lighting logo" width="160" height="160" />
 
 Adaptive Lighting is a custom integration for [Home Assistant](https://www.home-assistant.io/) that automatically adjusts the brightness and color of your lights based on the sun's position. It can adapt lights as soon as you turn them on and keep them in sync throughout the day, while letting you take manual control whenever you need it.
