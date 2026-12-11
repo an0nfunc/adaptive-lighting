@@ -216,8 +216,31 @@ DOCS[CONF_MAX_SUNSET_TIME] = (
 
 CONF_BRIGHTNESS_MODE, DEFAULT_BRIGHTNESS_MODE = "brightness_mode", "default"
 DOCS[CONF_BRIGHTNESS_MODE] = (
-    "Brightness mode to use. Possible values are `default`, `linear`, and `tanh` "
-    "(uses `brightness_mode_time_dark` and `brightness_mode_time_light`). 📈"
+    "Brightness mode to use. Possible values are `default`, `linear`, `tanh` "
+    "(uses `brightness_mode_time_dark` and `brightness_mode_time_light`), and `lux` "
+    "(uses `lux_sensor`, `lux_min`, and `lux_max`). 📈"
+)
+
+CONF_LUX_SENSOR = "lux_sensor"
+DOCS[CONF_LUX_SENSOR] = (
+    "Entity ID of an outdoor illuminance sensor that sets the brightness when "
+    "`brightness_mode` is `lux`. ☀️"
+)
+
+CONF_LUX_MIN, DEFAULT_LUX_MIN = "lux_min", 0
+DOCS[CONF_LUX_MIN] = "Lux value at or below which brightness is `min_brightness`. ☀️"
+
+CONF_LUX_MAX, DEFAULT_LUX_MAX = "lux_max", 10000
+DOCS[CONF_LUX_MAX] = "Lux value at or above which brightness is `max_brightness`. ☀️"
+
+CONF_LUX_SMOOTHING_SAMPLES, DEFAULT_LUX_SMOOTHING_SAMPLES = "lux_smoothing_samples", 5
+DOCS[CONF_LUX_SMOOTHING_SAMPLES] = (
+    "Number of lux samples to average for smoothing rapid fluctuations. ☀️"
+)
+
+CONF_LUX_SMOOTHING_WINDOW, DEFAULT_LUX_SMOOTHING_WINDOW = "lux_smoothing_window", 300
+DOCS[CONF_LUX_SMOOTHING_WINDOW] = (
+    "Time window in seconds within which lux samples are considered for averaging. ☀️"
 )
 CONF_BRIGHTNESS_MODE_TIME_DARK, DEFAULT_BRIGHTNESS_MODE_TIME_DARK = (
     "brightness_mode_time_dark",
@@ -491,12 +514,17 @@ VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
         DEFAULT_BRIGHTNESS_MODE,
         selector.SelectSelector(  # type: ignore[arg-type]
             selector.SelectSelectorConfig(
-                options=["default", "linear", "tanh"],
+                options=["default", "linear", "tanh", "lux"],
                 multiple=False,
                 mode=selector.SelectSelectorMode.DROPDOWN,
             ),
         ),
     ),
+    (CONF_LUX_SENSOR, "", str),
+    (CONF_LUX_MIN, DEFAULT_LUX_MIN, cv.positive_int),
+    (CONF_LUX_MAX, DEFAULT_LUX_MAX, cv.positive_int),
+    (CONF_LUX_SMOOTHING_SAMPLES, DEFAULT_LUX_SMOOTHING_SAMPLES, int_between(1, 100)),
+    (CONF_LUX_SMOOTHING_WINDOW, DEFAULT_LUX_SMOOTHING_WINDOW, int_between(1, 3600)),
     (CONF_BRIGHTNESS_MODE_TIME_DARK, DEFAULT_BRIGHTNESS_MODE_TIME_DARK, int),
     (CONF_BRIGHTNESS_MODE_TIME_LIGHT, DEFAULT_BRIGHTNESS_MODE_TIME_LIGHT, int),
     (
@@ -650,7 +678,7 @@ def change_switch_settings_schema() -> dict[vol.Marker, Any]:
         vol.Optional(CONF_USE_DEFAULTS, default="current"): cv.string,
     }
     # Modifying these after init isn't possible
-    skip = (CONF_INTERVAL, CONF_NAME, CONF_LIGHTS)
+    skip = (CONF_INTERVAL, CONF_NAME, CONF_LIGHTS, CONF_LUX_SENSOR)
     for k, _, valid in VALIDATION_TUPLES:
         if k not in skip:
             args[vol.Optional(k)] = valid

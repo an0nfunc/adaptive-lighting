@@ -7,7 +7,10 @@ import datetime
 import hashlib
 import inspect
 import logging
+import math
+import time
 import zoneinfo
+from collections import deque
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -141,6 +144,11 @@ from .const import (
     CONF_INTERCEPT,
     CONF_INTERVAL,
     CONF_LIGHTS,
+    CONF_LUX_MAX,
+    CONF_LUX_MIN,
+    CONF_LUX_SENSOR,
+    CONF_LUX_SMOOTHING_SAMPLES,
+    CONF_LUX_SMOOTHING_WINDOW,
     CONF_MANUAL_CONTROL,
     CONF_MANUAL_CONTROL_ON_EXTERNAL_TURN_ON,
     CONF_MAX_BRIGHTNESS,
@@ -1048,6 +1056,7 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
 
         self._name = data[CONF_NAME]
         self._interval: timedelta = data[CONF_INTERVAL]
+        self._lux_sensor: str | None = data[CONF_LUX_SENSOR] or None
         self._configured_lights: list[str] = list(data[CONF_LIGHTS])
         self.lights: list[str] = []
 
@@ -1071,6 +1080,11 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
         # Set and unset tracker in async_turn_on and async_turn_off
         self.remove_listeners: list[CALLBACK_TYPE] = []
         self.remove_interval: CALLBACK_TYPE = lambda: None
+
+        # Lux sensor smoothing buffer: stores (timestamp, value) tuples
+        self._lux_samples: deque[tuple[float, float]] = deque()
+        self._last_lux_brightness: float | None = None
+
         _LOGGER.debug(
             "%s: Setting up with '%s',"
             " config_entry.data: '%s',"
@@ -1156,6 +1170,11 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
             )
             self._multi_light_intercept = False
         self._expand_light_groups_flag = data[CONF_EXPAND_LIGHT_GROUPS]
+
+        self._lux_smoothing_samples: int = data[CONF_LUX_SMOOTHING_SAMPLES]
+        self._lux_smoothing_window: int = data[CONF_LUX_SMOOTHING_WINDOW]
+        self._last_lux_brightness = None
+
         observer = get_astral_observer(self.hass)
 
         self._sun_light_settings = SunLightSettings(
@@ -1187,6 +1206,8 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
             timezone=zoneinfo.ZoneInfo(self.hass.config.time_zone),
             intensity=self._intensity,
             intensity_floor=data[CONF_INTENSITY_FLOOR],
+            lux_min=data[CONF_LUX_MIN],
+            lux_max=data[CONF_LUX_MAX],
         )
         _LOGGER.debug(
             "%s: Set switch settings for lights '%s'. now using data: '%s'",
@@ -1306,6 +1327,127 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
                 exclude_entry_id=self._config_entry.entry_id,
             )
 
+    def _add_lux_sample(self, lux_value: float) -> None:
+        """Add a lux sample to the smoothing buffer."""
+        self._lux_samples.append((time.time(), lux_value))
+        while len(self._lux_samples) > self._lux_smoothing_samples:
+            self._lux_samples.popleft()
+
+    def _get_smoothed_lux(self) -> float | None:
+        """Get the smoothed lux value from recent samples within the time window.
+
+        Returns None if no samples exist. Falls back to most recent sample
+        if all samples are outside the time window.
+        """
+        if not self._lux_samples:
+            return None
+        cutoff = time.time() - self._lux_smoothing_window
+        valid_samples = [
+            value for timestamp, value in self._lux_samples if timestamp >= cutoff
+        ]
+        if not valid_samples:
+            _, most_recent_value = self._lux_samples[-1]
+            return most_recent_value
+        return sum(valid_samples) / len(valid_samples)
+
+    def _is_valid_lux(self, lux_value: float) -> bool:
+        """Reject negative and non-finite readings ("nan", "inf" parse as floats)."""
+        if math.isfinite(lux_value) and lux_value >= 0:
+            return True
+        _LOGGER.warning(
+            "%s: Ignoring invalid lux value: %s",
+            self._name,
+            lux_value,
+        )
+        return False
+
+    async def _lux_sensor_state_event_action(
+        self,
+        event: Event[EventStateChangedData],
+    ) -> None:
+        """Handle lux sensor state change events."""
+        new_state = event.data.get("new_state")
+        if new_state is None:
+            return
+
+        if new_state.state in ("unavailable", "unknown"):
+            _LOGGER.debug(
+                "%s: Lux sensor is %s, skipping",
+                self._name,
+                new_state.state,
+            )
+            return
+
+        try:
+            lux_value = float(new_state.state)
+        except (ValueError, TypeError):
+            _LOGGER.warning(
+                "%s: Could not parse lux sensor value '%s'",
+                self._name,
+                new_state.state,
+            )
+            return
+
+        if not self._is_valid_lux(lux_value):
+            return
+
+        self._add_lux_sample(lux_value)
+
+        if self._sun_light_settings.brightness_mode != "lux" or not self.is_on:
+            return
+
+        smoothed_lux = self._get_smoothed_lux()
+        if smoothed_lux is not None:
+            new_brightness = self._sun_light_settings._brightness_pct_lux(
+                smoothed_lux,
+            )
+            if (
+                self._last_lux_brightness is not None
+                and abs(new_brightness - self._last_lux_brightness) < 1.0
+            ):
+                return
+            self._last_lux_brightness = new_brightness
+
+        await self._update_attrs_and_maybe_adapt_lights(
+            context=self.create_context("lux_change"),
+            transition=self._transition,
+            force=False,
+        )
+
+    def _setup_lux_listener(self) -> None:
+        """Track the lux sensor, starting from its current reading."""
+        if not self._lux_sensor:
+            return
+        # The first sensor change after the listener starts always adapts.
+        self._last_lux_brightness = None
+        remove_lux = async_track_state_change_event(
+            self.hass,
+            entity_ids=self._lux_sensor,
+            action=self._lux_sensor_state_event_action,
+        )
+        self.remove_listeners.append(remove_lux)
+        state = self.hass.states.get(self._lux_sensor)
+        if state is None:
+            _LOGGER.warning(
+                "%s: Configured lux sensor '%s' not found, "
+                "using sun-based brightness until it reports",
+                self._name,
+                self._lux_sensor,
+            )
+            return
+        # The sensor only reports changes, so seed the buffer with its state.
+        try:
+            lux_value = float(state.state)
+        except (ValueError, TypeError):
+            return
+        if self._is_valid_lux(lux_value):
+            self._add_lux_sample(lux_value)
+            _LOGGER.debug(
+                "%s: Initialized lux from current sensor state: %s",
+                self._name,
+                lux_value,
+            )
+
     async def _setup_listeners(self, _: HomeAssistant | None = None) -> None:
         _LOGGER.debug("%s: Called '_setup_listeners'", self._name)
         if self._removed or not self.is_on or not self.hass.is_running:
@@ -1323,6 +1465,7 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
         )
 
         self.remove_listeners.append(remove_sleep)
+        self._setup_lux_listener()
         self._expand_light_groups()
 
     def _stagger_offset(self, adaptation_interval: timedelta) -> timedelta:
@@ -1445,6 +1588,10 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
             for light in self.lights
             if (timer := timers.get(light)) and (time := timer.remaining_time()) > 0
         }
+        if self._lux_sensor:
+            extra_state_attributes["lux_sensor"] = self._lux_sensor
+            extra_state_attributes["current_lux"] = self._get_smoothed_lux()
+            extra_state_attributes["lux_samples_count"] = len(self._lux_samples)
         return extra_state_attributes
 
     def create_context(
@@ -1545,6 +1692,7 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
         self._settings = self._sun_light_settings.get_settings(
             self.sleep_mode_switch.is_on,
             transition,
+            self._get_smoothed_lux(),
         )
 
         # Build service data.
@@ -1624,6 +1772,7 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
             settings = self._sun_light_settings.get_settings(
                 self.sleep_mode_switch.is_on,
                 transition,
+                self._get_smoothed_lux(),
             )
         return bool(settings["force_rgb_color"])
 
@@ -1682,7 +1831,11 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
                 settings = replace(
                     self._sun_light_settings,
                     use_xy_for_color_temp=True,
-                ).get_settings(self.sleep_mode_switch.is_on, transition)
+                ).get_settings(
+                    self.sleep_mode_switch.is_on,
+                    transition,
+                    self._get_smoothed_lux(),
+                )
             return {ATTR_RGB_COLOR: settings["rgb_color"]}
         return {}
 
@@ -1840,6 +1993,7 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
                 self._settings = self._sun_light_settings.get_settings(
                     self.sleep_mode_switch.is_on,
                     transition=None,
+                    lux_value=self._get_smoothed_lux(),
                 )
             self.async_write_ha_state()
 
@@ -1891,6 +2045,7 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
             self._sun_light_settings.get_settings(
                 self.sleep_mode_switch.is_on,
                 transition,
+                self._get_smoothed_lux(),
             ),
         )
         self.async_write_ha_state()

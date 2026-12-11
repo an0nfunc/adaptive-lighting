@@ -8,13 +8,14 @@ Choose how brightness and color temperature follow the sun, or set custom ramps 
 
 ## Available Modes
 
-Adaptive Lighting supports three brightness modes:
+Adaptive Lighting supports four brightness modes:
 
 | Mode | Description |
 |------|-------------|
 | `default` | Standard behavior based on sun position |
 | `linear` | Linear ramp between min/max brightness |
 | `tanh` | Smooth S-curve using hyperbolic tangent |
+| `lux` | Linear mapping from an outdoor illuminance sensor |
 
 ## Custom Ramps
 
@@ -34,6 +35,8 @@ Use `brightness_mode` to choose how lights brighten around sunrise and dim aroun
 Percentages for `tanh` are positions **within the range** from `min_brightness` to `max_brightness`, not percentages of either setting. A [hyperbolic tangent](https://mathworld.wolfram.com/HyperbolicTangent.html) makes the ramp change fastest near its midpoint and approach the configured limits farther from the event.
 
 `color_temp_mode` supports the same `default`, `linear`, and `tanh` choices. Use `color_temp_mode_time_dark` and `color_temp_mode_time_light` to set independent durations for the color ramps.
+
+`brightness_mode: lux` follows an outdoor illuminance sensor instead of the sun. Set `lux_sensor` to the sensor's entity ID. Brightness goes linearly from `min_brightness` at `lux_min` to `max_brightness` at `lux_max` and stays at those limits outside the range. The sensor value is the average of the last `lux_smoothing_samples` readings taken within `lux_smoothing_window` seconds (or the latest reading if all are older), so a passing cloud does not make the lights jump. Lights adapt when a new reading moves the brightness by at least one percentage point. Until the sensor reports a valid reading, brightness follows the `default` curve. Color temperature always follows the sun.
 
 <picture class="adaptive-graph">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/graphs/custom_ramps-dark.png" />
@@ -78,6 +81,21 @@ adaptive_lighting:
     brightness_mode: tanh
     brightness_mode_time_dark: 1200   # 20 minutes
     brightness_mode_time_light: 3600  # 1 hour
+```
+
+### Outdoor Light Sensor (Lux)
+
+```yaml
+adaptive_lighting:
+  - name: "Follow daylight"
+    lights:
+      - light.office
+    brightness_mode: lux
+    lux_sensor: sensor.outdoor_illuminance
+    lux_min: 0           # min_brightness at or below this
+    lux_max: 10000       # max_brightness at or above this
+    lux_smoothing_samples: 5
+    lux_smoothing_window: 300  # seconds
 ```
 
 ## Color Temperature Modes

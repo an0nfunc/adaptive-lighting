@@ -137,6 +137,7 @@ The following keys are disallowed:
 | `lights`                    | You may call `adaptive_lighting.apply` with your lights or create a new config instead.         |
 | `name`                      | You can rename your switch's display name in Home Assistant's UI.                               |
 | `interval`                  | The interval is used only once when the config loads. A config change and restart are required. |
+| `lux_sensor`                | The sensor is subscribed to when the config loads. Change it in the configuration instead.      |
 
 <!-- OUTPUT:END -->
 
